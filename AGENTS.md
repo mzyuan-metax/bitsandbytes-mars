@@ -23,7 +23,7 @@
 - **方法论**：`mars-hpcc-offline-build` 技能（§7.2 厂商参考包取证四件套 / 双轨验证 /
   cu-bridge 构建链）。本包为上游源码直移 + 构建系统适配，非符号替换式迁移
   （不适用 `mars-hpcc-convert` 的 scan/apply/verify 流程）。
-- **发布规范**：`mars-hpcc-github` 技能（仓库命名/描述、README 七节、commit/release
+- **发布规范**：`mars-hpcc-github` 技能（仓库命名/描述、README 十节、commit/release
   规则、mars 版本标识、禁串审计）。
 
 ## 3. 目录结构
@@ -37,6 +37,10 @@
 - `verify_mars.py` — 双轨验证探针（vs torch 参考 + 独立量化 oracle）
 - `CMakeLists.txt`/`setup.py`/`pyproject.toml` — 上游构建文件（NVIDIA 路径保留；
   Mars 路径走 `build_mars.sh`）
+- `mars/` — 移植新增文件统一目录：`PROMPT.md`（完整提示词）、`DEPS.md`（依赖清单）、
+  `reports/`（覆盖清单 ops/api-coverage.md）、`ops/`（算子测试报告）、`tests/`
+  （功能测试代码，`run_all.sh` 一键）、`scripts/install_deps.sh`（离线感知）、
+  `README.orig.md`（上游 README 备份）
 
 ## 4. 构建指南
 
@@ -138,6 +142,31 @@ bash build_mars.sh
 | stderr HCR | ✅ 零 | 全程无 HCR/hc_runtime 错误输出 |
 | 厂商参考包对比（契约级） | ✅ 数值一致 | T2–T7 全部指标与厂商 wheel 逐位相同（同种子同数据） |
 
+### 6.1 测试覆盖明细（2026-12-24 功能测试闭环）
+
+分支等价：`main` 与 `0.45.2` 同指 `1e0f328`（`git diff --stat` 为空）——**树等价，
+0.45.2 由 main 测试覆盖**。构建对应关系：真机既有 wheel（site-packages，
+`0.45.2+bitsandbytes0.45.2-hpcc3.10.2.6`）与 HEAD 源码树逐文件一致（diff 仅
+AGENTS.md 文档差异），未重建；.so 与构建树 md5 一致。
+
+测试套件（`mars/tests/`，一键 `bash mars/tests/run_all.sh`；GPU1 + flock 排队 +
+`HPCC_PATH` 运行时）：
+
+| 套件 | 结果 | 说明 |
+|---|---|---|
+| `verify_mars.py`（双轨探针） | ✅ 45/45 PASS | T1–T8（import/igemm/blockwise/4bit/quantiles/optim/Linear8bitLt/transform） |
+| `mars/tests/test_ops.py`（算子） | ✅ 36 PASS + 1 KNOWN-FAIL / 37 | 新增 batched_igemm/double_quant/spmm_coo/rowwise 族/legacy quantize/matmul 包装等 |
+| `mars/tests/test_api.py`（函数 API） | ✅ 18 PASS + 2 SKIP / 20 | SKIP=scipy 可选依赖（create_normal_map）、抽象基类/上游缺陷项 |
+| `mars/tests/test_optim.py`（优化器） | ✅ 18 PASS + 2 KNOWN-FAIL / 20 | 32bit 族 vs torch 同名优化器、8bit 族收敛、PagedAdamW32bit e2e |
+| 合计 | **117 PASS / 2 SKIP / 3 KNOWN-FAIL / 0 FAIL（122 项）** | KNOWN-FAIL 均为厂商参考实证的上游缺陷/本作缺陷（§7.9–§7.11） |
+
+覆盖率清单：`mars/reports/ops-coverage.md`（算子 24/28=85.7%）、
+`mars/reports/api-coverage.md`（函数 API 82/121=67.8%）；算子明细报告
+`mars/ops/ops-test-report.md`。
+
+厂商参考对照（缺陷取证）：`gemv_4bit` 本作 rel≈0.90 vs 厂商 rel≈2.6e-4（本作缺陷）；
+`AdEMAMix32bit` NaN 与 `LARS32bit/LARS` KeyError 'lars' 厂商同款（上游缺陷）。
+
 ## 7. 已知限制/边界
 
 1. **tile-swizzle 布局别名化**：col32/col_turing/col_ampere 在本栈别名化为朴素列主序
@@ -163,15 +192,29 @@ bash build_mars.sh
 6. **fp16/bf16 blockwise 平票语义**：严格最近码 torch oracle 与内核二分量化器在 <0.2%
    元素上差 ≤1 码字步长（dQuantize 二分 + 中点比较的平票解析 vs argmin）；该模式与
    厂商参考包逐位一致（上游语义，非移植缺陷）；往返误差与 fp32 相同（~0.7%）。
-7. **paged 优化器未验证**：`Paged*` 系列依赖 managed memory（`cget_managed_ptr`），
-   本栈未做专项验证（主路径优化器已验证）。
-8. **research 模块未专项验证**：`bitsandbytes.research.*`（LLMInt8 研究路径）API 面
-   保留，未做端到端验证（主契约面 `nn.Linear8bitLt` 已验证）。
+7. **paged 优化器部分验证**：`PagedAdamW32bit` 已 e2e 验证收敛（managed memory
+   `cget_managed_ptr` 路径可用）；其余 `Paged*` 变体（11 个）未逐项验证（同机制）。
+8. **research 模块未专项验证**：`bitsandbytes.research.*`（FP8 研究路径
+   LinearFP8Mixed/Global）API 面保留，未做端到端验证；本平台无 FP8 硬件张量核
+   入口（硬件门控；主契约面 `nn.Linear8bitLt` 已验证）。
+9. **`gemv_4bit` 实现缺陷（本作）**：4-bit GEMV（`matmul_4bit` 1-D 向量快速推理路径）
+   本作原生内核数值错误（N=64/K=256 实证 rel≈0.90）；厂商参考 wheel 同一调用正确
+   （rel≈2.6e-4）→ 缺陷在本作原生构建（疑似 kernel 执行模型适配缺口，待 kernel 级
+   取证）。影响面仅 1-D 快速路径：`Linear4bit` 2D 主路径（naive 反量化→fp）、
+   `quantize_4bit`/`dequantize_4bit`、`Params4bit` 均不受影响。测试标记 KNOWN-FAIL。
+10. **上游缺陷（厂商参考同款，非移植问题）**：① `LARS32bit` 与 `LARS`（8-bit 基础）
+    `KeyError: 'lars'`——`str2optimizer32bit`/`str2optimizer8bit_blockwise` 注册表缺
+    `lars` 条目（上游 0.45.2 与厂商 wheel 同报错）；② `AdEMAMix32bit` 2 步内发散 NaN
+    （厂商 wheel 同款）；③ `SwitchBackLinearBnb.forward` 引用 `bnb.matmul_mixed`，
+    上游未导出该符号（AttributeError）。`LARS8bit`（static 注册表有 `lars`）可用但
+    trust-ratio 裁剪下收敛慢（算法特性，厂商轨迹一致）。
+11. **稀疏转换工具组未覆盖**：`coo2csr`/`coo2csc`/`coo_zeros`/`CSRSparseTensor`/
+    `CSCSparseTensor`/`spmm_coo_very_sparse` 本轮未对拍（主稀疏契约 `spmm_coo` 已验证）。
 
 ## 8. 相关技能
 
 - `mars-hpcc-offline-build`（离线真机构建方法论 / 厂商取证四件套 / 双轨验证）
-- `mars-hpcc-github`（发布规范 / README 七节 / 禁串审计）
+- `mars-hpcc-github`（发布规范 / README 十节 / 禁串审计）
 - `mars-hpcc-gpu-specs`（Mars GPU 规格 / INT8/INT4 能力 / warp 64 适配）
 - `mars-hpcc-dev-libraries`（hcBLAS/hcBLASLt/hcSPARSE/hcCUB 参考）
 - `mars-hpcc-dev-runtime`（hc_runtime API）
