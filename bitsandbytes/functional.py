@@ -1986,6 +1986,11 @@ def check_matmul(A, B, out, transposed_A, transposed_B, expected_type=torch.int8
     return sout
 
 
+def _is_hpcc_runtime() -> bool:
+    """mars/htcc runtime gate (fused-kernel miscompilation workaround)."""
+    return "mars" in getattr(torch, "__version__", "")
+
+
 def gemv_4bit(
     A: Tensor,
     B: Tensor,
@@ -2002,6 +2007,29 @@ def gemv_4bit(
         raise ValueError(
             'Dimensions of A are invalid. Must be a vector with the leading dimensions of "1", e.g. [1, 1, 2048]',
         )
+
+    if _is_hpcc_runtime():
+        # mars/htcc toolchain miscompiles kgemm_4bit_inference_naive (forensics
+        # 2026-12-26: kernels.cu byte-identical to upstream 0.45.2; fp16+bf16
+        # rel~0.72-0.74 deterministic pairing-alias pattern; vendor toolchain
+        # correct). Route the 1-D fast path through the validated dequantize_4bit
+        # + torch matmul (contract numerics preserved, slightly slower); the fused
+        # kernel path remains for other toolchains. Also fixes the 1-D input
+        # output-shape alias ((K,N) instead of (N,)).
+        # upstream contract: B arrives as the packed layout the fused kernel
+        # expects (qB.t() for a (N,K)-quantized weight). Stride rule: contiguous
+        # packed (K,N) -> out = A @ deq; transposed view of packed (N,K) ->
+        # restore (N,K), dequantize, out = A @ deq.t().
+        if B.stride(1) == 1:
+            deq = dequantize_4bit(B, state)
+            out_t = torch.matmul(A.to(deq.dtype), deq)
+        else:
+            deq = dequantize_4bit(B.t().contiguous(), state)
+            out_t = torch.matmul(A.to(deq.dtype), deq.t())
+        if out is not None:
+            out.copy_(out_t)
+            return out
+        return out_t
 
     Bshape = state.shape
     bout = Bshape[0]

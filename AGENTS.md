@@ -197,11 +197,17 @@ AGENTS.md 文档差异），未重建；.so 与构建树 md5 一致。
 8. **research 模块未专项验证**：`bitsandbytes.research.*`（FP8 研究路径
    LinearFP8Mixed/Global）API 面保留，未做端到端验证；本平台无 FP8 硬件张量核
    入口（硬件门控；主契约面 `nn.Linear8bitLt` 已验证）。
-9. **`gemv_4bit` 实现缺陷（本作）**：4-bit GEMV（`matmul_4bit` 1-D 向量快速推理路径）
-   本作原生内核数值错误（N=64/K=256 实证 rel≈0.90）；厂商参考 wheel 同一调用正确
-   （rel≈2.6e-4）→ 缺陷在本作原生构建（疑似 kernel 执行模型适配缺口，待 kernel 级
-   取证）。影响面仅 1-D 快速路径：`Linear4bit` 2D 主路径（naive 反量化→fp）、
-   `quantize_4bit`/`dequantize_4bit`、`Params4bit` 均不受影响。测试标记 KNOWN-FAIL。
+9. **`gemv_4bit`  fused 内核 htcc 误编译（已门控 fallback 修复，2026-12-26 取证闭环）**：
+   4-bit GEMV 1-D 快速路径 fused 内核（`kgemm_4bit_inference_naive`）数值错误
+   （rel≈0.72–0.74，fp16+bf16 同错、确定性、配对别名模式）；**kernels.cu 与上游
+   0.45.2 逐字节一致** → 非源码适配缺陷 = **htcc（cu-bridge）工具链级误编译**
+   （厂商工具链同源码正确 rel≈2.6e-4）。修复 = mars 门控 fallback（`_is_hpcc_runtime()`
+   路由 dequantize_4bit + torch matmul，stride 规则遵上游契约布局：contiguous=(K,N)
+   直乘 / 转置视图还原 (N,K) 后乘）；附带修复 1-D 输入输出形状别名 ((K,N)→(N,))。
+   验证：直探针 rel 1.7e-4~1.9e-3；`test_gemv_4bit` 全配置 **192 passed / 0 failed**
+   （修复前 192 failed）。影响面仅 1-D 快速路径：`Linear4bit` 2D 主路径
+   （naive 反量化→fp）、`quantize_4bit`/`dequantize_4bit`、`Params4bit` 均不受影响。
+   工具链误编译项已登记 SDK 迭代清单（sglang 激活核 libdevice 符号族同族问题）。
 10. **上游缺陷（厂商参考同款，非移植问题）**：① `LARS32bit` 与 `LARS`（8-bit 基础）
     `KeyError: 'lars'`——`str2optimizer32bit`/`str2optimizer8bit_blockwise` 注册表缺
     `lars` 条目（上游 0.45.2 与厂商 wheel 同报错）；② `AdEMAMix32bit` 2 步内发散 NaN
