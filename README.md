@@ -1,113 +1,99 @@
 # bitsandbytes-mars
 
-## 1. 概述
+[中文版](README_CN.md)
 
-`bitsandbytes` 是一个轻量级 PyTorch 量化内核库，提供 8-bit 优化器、矩阵乘法（LLM.int8()）
-与 8/4-bit 量化原语：`bitsandbytes.nn.Linear8bitLt` / `Linear4bit`、`bitsandbytes.optim`
-的 8-bit 优化器族，以及 blockwise 量化（dynamic 8-bit map、NF4/FP4）。本仓库是其在
-Mars HTHPCC 软件栈上的源码移植：CUDA 内核经 cu-bridge 工具链（nvcc→cucc→htcc）编译，
-INT8 矩阵乘由 hcBLASLt 承载，Python API 面与上游对齐。
+## 1. Overview
 
-> 上游源：[bitsandbytes-team/bitsandbytes](https://github.com/bitsandbytes-team/bitsandbytes)（MIT License）。
-> 版本线信息（含发布版本标识）见 tags 与 [AGENTS.md](AGENTS.md) §1。
+`bitsandbytes` is a lightweight PyTorch quantization kernel library: 8-bit optimizers, matrix multiplication (LLM.int8()), and 8/4-bit quantization primitives — `nn.Linear8bitLt` / `Linear4bit`, the 8-bit optimizer family under `bitsandbytes.optim`, and blockwise quantization (dynamic 8-bit maps, NF4/FP4).
 
-**版本**：
+This repository is its source port to the Mars HTHPCC stack: CUDA kernels are compiled through the cu-bridge toolchain (nvcc→cucc→htcc), INT8 GEMM is served by hcBLASLt, and the Python API surface stays aligned with upstream.
 
-| 分支 | 版本 | 特性要点 |
+> Upstream source: [bitsandbytes-team/bitsandbytes](https://github.com/bitsandbytes-team/bitsandbytes) (MIT License).
+
+### Version
+
+| Branch | Upstream version | Status | Highlights |
+|---|---|---|---|
+| `main` | 0.45.2 | Active — latest port line | Full INT8 / 8-bit optimizer / NF4-FP4 API surface; native kernels via cu-bridge |
+| `0.45.2` | 0.45.2 | Version branch | Same upstream baseline |
+
+> Version line and release identifiers (incl. SDK version): see tags and [AGENTS.md](AGENTS.md); this section records upstream versions only.
+
+## 2. Features
+
+**Supported**:
+
+1. INT8 matrix multiplication (LLM.int8() contract): `int8_vectorwise_quant` / `int8_double_quant` / `igemm` / `int8_linear_matmul` / `int8_mm_dequant`; INT8 GEMM runs on hcBLASLt (IMMA path), and the int32 accumulation result is bitwise identical to torch integer matmul.
+2. End-to-end `nn.Linear8bitLt` / `nn.Int8Params` / `nn.Params4bit` / `nn.Linear4bit` (including the outlier sparse-decomposition path, threshold>0).
+3. 8-bit optimizer family: Adam/AdamW/Adagrad/AdEMAMix/LAMB/LARS/Lion/RMSProp/SGD in 8-bit (blockwise and static) and 32-bit variants, plus Paged variants (per-entry caveats in the known-limitations list below).
+4. Blockwise quantization: `quantize_blockwise` / `dequantize_blockwise` (dynamic 256-entry codebook, fp16/bf16/fp32, blocksize 64–4096); NF4/FP4 4-bit: `quantize_4bit` / `dequantize_4bit` / `get_4bit_type` (software dequantization path; computation happens in the fp domain).
+5. `estimate_quantiles` (norm map / quantile codebook statistics).
+6. Layout transform API (`transform` / `nvidia_transform` / `extract_outliers`): tensor-core tile layouts (col32/col_turing/col_ampere) are aliased to plain column-major "col" on this stack; transforms are implemented with torch ops, and the output is directly consumable by INT8 GEMM.
+7. Sparse matmul (`spmm_coo` via hcSPARSE) and the research-module API surface.
+
+**Not supported / known limitations** (per-item reasons in `mars/reports/`):
+
+1. `gemv_4bit` (1-D fast path of 4-bit GEMV): the fused kernel is numerically wrong under this stack's compiler (source identical to upstream; toolchain-level issue); on the Mars runtime it is gated to a dequantize + fp-matmul fallback and verified (AGENTS.md §7). The `Linear4bit` 2-D main path and 4-bit quantization/dequantization are unaffected.
+2. Native tile-swizzle layout kernels (COL32/COL4_4R2_8C etc.): this stack's INT8 GEMM contract is plain column-major, so the related APIs are aliased to "col" (details and deviations in AGENTS.md).
+3. wmma 4-bit GEMM kernel (`gemm_4bit_inference`): kept compiled (API surface complete), but the Python-level 4-bit matmul main path routes through the upstream naive dequantize → fp matmul (same as upstream behavior).
+4. Triton-based int8 matmul modules (`bitsandbytes.triton.*`): marked unavailable on this stack (hcTriton compatibility unverified; the native path is the main path, no functional loss).
+5. `LARS32bit` / `LARS` (8-bit base): upstream optimizer-registry entries missing (`KeyError: 'lars'`; upstream defect, a vendor reference build fails identically); `AdEMAMix32bit`: upstream algorithm diverges (vendor reference identical); `SwitchBackLinearBnb`: upstream does not export `matmul_mixed` (upstream defect).
+6. Layout transforms support 2-D tensors only (3-D/ld layouts unimplemented; upstream marks this API group deprecated).
+7. No INT4 (AWQ/GPTQ/W4A16) or FP8 quantization surface upstream — the corresponding Mars GPU hardware capabilities have no entry point in this package (recorded as-is; not a porting gap).
+
+## 3. Capabilities
+
+1. LLM.int8() INT8 inference (`Linear8bitLt`/`Int8Params` + outlier sparse decomposition).
+2. QLoRA-style 4-bit weight-quantized inference (`Linear4bit`/`Params4bit`, NF4/FP4).
+3. Blockwise dynamic 8-bit quantization primitives.
+4. 8-bit / 32-bit optimizer training (`bnb.optim.*`).
+5. Sparse matmul (`spmm_coo`).
+
+**Test coverage** (measured on real Mars GPU; lists in `mars/reports/`, per-item data and method in [AGENTS.md](AGENTS.md) §6, test code reproducible with one command from `mars/tests/`):
+
+| Category | Coverage | List |
 |---|---|---|
-| `main` | 0.45.2 | INT8/8-bit 优化器/NF4-FP4 全 API 面，cu-bridge 原生内核 |
-| `0.45.2` | 0.45.2 | 版本分支（与 main 树等价） |
+| Ops | 24/28 = 85.7% | [ops-coverage.md](mars/reports/ops-coverage.md) |
+| Function API | 82/121 = 67.8% | [api-coverage.md](mars/reports/api-coverage.md) |
 
-## 2. 特性
+1. Functional test loop: `mars/tests/run_all.sh` runs the full loop in one command — ops 37 + function API 20 + optimizers 20 + dual-track probe 45 = 122 items (117 pass / 2 skip / 3 known-fail / 0 fail; tally as recorded in AGENTS.md §6.1).
+2. Known-fail items are documented defects verified against a vendor reference package; the `gemv_4bit` item is fixed via a Mars-gated fallback (AGENTS.md §7).
 
-**支持**：
-- INT8 矩阵乘（LLM.int8() 契约）：`int8_vectorwise_quant` / `int8_double_quant` /
-  `igemm` / `int8_linear_matmul` / `int8_mm_dequant`，INT8 GEMM 经 hcBLASLt（IMMA 路径），
-  int32 累加结果与 torch 整数矩乘逐位一致
-- `nn.Linear8bitLt` / `nn.Int8Params` / `nn.Params4bit` / `nn.Linear4bit` 端到端
-  （含 outlier 稀疏分解路径，threshold>0）
-- 8-bit 优化器全家族：Adam/AdamW/Adagrad/AdEMAMix/LAMB/LARS/Lion/RMSProp/SGD 的
-  8bit（blockwise 与 static）与 32bit 变体、Paged 变体
-- blockwise 量化：`quantize_blockwise` / `dequantize_blockwise`（dynamic 256 码表，
-  fp16/bf16/fp32，blocksize 64–4096）；NF4/FP4 4-bit：`quantize_4bit` /
-  `dequantize_4bit` / `get_4bit_type`（软件反量化路径，计算在 fp 域进行）
-- `estimate_quantiles`（norm map / 分数码表统计）
-- 布局转换 API（`transform` / `nvidia_transform` / `extract_outliers`）：张量核专用
-  tile 布局（col32/col_turing/col_ampere）在本栈别名化为朴素列主序 "col"，转换以
-  torch 算子实现，产出可直接供 INT8 GEMM 消费
-- 稀疏 matmul（`spmm_coo`，经 hcSPARSE）与 research 模块 API 面
+## 4. Prompt
 
-**不支持 / 已知限制**（逐条原因见 `mars/reports/`）：
-- `gemv_4bit`（4-bit GEMV 1-D 快速推理路径）：本作原生内核数值缺陷（厂商参考正确），
-  `Linear4bit` 2D 主路径与 4-bit 量化/反量化不受影响
-- tile-swizzle 原生布局内核（COL32/COL4_4R2_8C 等）：本栈 INT8 GEMM 契约为朴素列主序，
-  相关 API 别名化为 "col"（细节与偏差说明见 AGENTS.md）
-- wmma 4-bit GEMM 内核（`gemm_4bit_inference`）：保留编译（API 面完整），但 Python 层
-  4-bit matmul 主路径走上游 naive 反量化→fp matmul 路线（与上游行为一致）
-- triton 版 int8 matmul 模块（`bitsandbytes.triton.*`）：在 Mars 栈上标记为不可用
-  （hcTriton 兼容性未验证；原生路径为主路径，功能不受影响）
-- `LARS32bit` / `LARS`（8-bit 基础）：上游更新 kernel 注册表缺 `lars` 条目（上游缺陷，
-  厂商参考同款报错）；`AdEMAMix32bit` 上游算法发散（厂商参考同款）；
-  `SwitchBackLinearBnb` 上游未导出 `matmul_mixed`（上游缺陷）
-- 布局转换仅支持 2D 张量（3D/ld 布局未实现；上游已标记该组 API 为 deprecated）
-- 上游无 INT4（AWQ/GPTQ/W4A16）量化面、无 FP8 面——Mars GPU 的相应硬件
-  能力在本包无对应入口（如实记录，非移植缺口）
-
-## 3. 功能
-
-核心功能：LLM.int8() INT8 推理（`Linear8bitLt`/`Int8Params` + outlier 稀疏分解）、
-QLoRA 风格 4-bit 权重量化推理（`Linear4bit`/`Params4bit`/NF4/FP4）、blockwise
-dynamic 8-bit 量化原语、8-bit/32-bit 优化器训练（`bnb.optim.*`）、稀疏 matmul
-（`spmm_coo`）。
-
-**测试覆盖情况**（真机 Mars GPU 实测；清单与逐项数据见 `mars/reports/` 与
-[AGENTS.md](AGENTS.md) §6，测试代码 `mars/tests/` 一键复现）：
-
-| 类别 | 覆盖率 | 说明 |
-|---|---|---|
-| 算子 | 24/28 = 85.7% | INT8 GEMM 对拍矩阵规模至 128×1024×256（int32 逐位一致）；blockwise 量化至 blocksize 4096 / fp32-fp16-bf16 全 dtype；4-bit GEMV 为已知实现缺陷（厂商参考正确），swizzle/wmma 内核为有意裁剪 |
-| 函数 API | 82/121 = 67.8% | functional 43/54、nn 9/13、optim 25/39、顶层 5/6；triton 模块有意禁用、research FP8 路径硬件门控（均计入分母并注明原因） |
-
-本包为纯 Python 库（无 CLI/服务/Web 界面）。
-
-## 4. 提示词
-
-复制以下提示词给 AI agent（完整版与约束见 [mars/PROMPT.md](mars/PROMPT.md)）：
+Copy the prompt below to an AI agent (full version and constraints in [mars/PROMPT.md](mars/PROMPT.md)):
 
 ```text
-在 Mars HTHPCC 真机上完成 bitsandbytes-mars 的编译、安装与功能验证：
-1. 环境：export HPCC_PATH=/opt/hpcc 与 SDK 库路径；ht-smi 确认目标 GPU 空闲
-2. 编译：export CUDA_HOME=$HOME/fa-cudir 与 CUCC_TARGETS（目标架构见 AGENTS.md §4）后 bash build_mars.sh
-3. 安装：pip install dist/bitsandbytes-*.whl
-4. 验证：python verify_mars.py && bash mars/tests/run_all.sh（全绿即通过）
+Set up, build, install, and functionally verify bitsandbytes-mars on a Mars HTHPCC machine; execute in order, report each step, stop on failure:
+1. Environment: check the Mars GPU driver and HTHPCC SDK (ht-smi; /opt/hpcc); export HPCC_PATH=/opt/hpcc for runtime;
+2. Source: git clone https://github.com/mzyuan-metax/bitsandbytes-mars.git && cd bitsandbytes-mars;
+3. Build: point CUDA_HOME at the cu-bridge wrapper dir and set CUCC_TARGETS to the target arch (see AGENTS.md §4), then run bash build_mars.sh;
+4. Install: pip install dist/bitsandbytes-*.whl;
+5. Run demo and verify: python verify_mars.py && bash mars/tests/run_all.sh (all green = pass).
 ```
 
-## 5. 编译
+## 5. Build
 
-前置条件：Mars HTHPCC SDK（含 cu-bridge 工具链）+ PyTorch（Mars 版）+ 构建依赖
-（见第 8 节 Requirements）；完整环境变量与包装目录说明见 [AGENTS.md](AGENTS.md) §4。
+Prerequisites: Mars HTHPCC SDK (with cu-bridge toolchain), Mars PyTorch, and build dependencies (see §8 Requirements); full environment setup in [AGENTS.md](AGENTS.md) §4 and [mars/PROMPT.md](mars/PROMPT.md).
 
 ```bash
-bash build_mars.sh          # cu-bridge 编译原生库 + 打 wheel（产物在 dist/ 与 bitsandbytes/）
+bash build_mars.sh    # cu-bridge native build + wheel (artifacts in dist/ and bitsandbytes/)
 ```
 
-## 6. 验证
+## 6. Verification
 
 ```bash
-python verify_mars.py       # 双轨验证探针（vs torch 参考 + 量化 oracle）
-bash mars/tests/run_all.sh  # 完整功能测试（算子/函数 API/优化器，一键）
+python verify_mars.py       # dual-track probe (vs torch reference + quantization oracle)
+bash mars/tests/run_all.sh  # full functional tests (ops / function API / optimizers, one command)
 ```
 
-测试条件：Mars GPU；运行时需 `HPCC_PATH` 与 SDK 库路径（见 AGENTS.md §4/§5）；
-逐项测试数据与判据见 [AGENTS.md](AGENTS.md) §6。
+> Runtime requires `HPCC_PATH`; test conditions and per-item data in [AGENTS.md](AGENTS.md) §4–§6.
 
-## 7. 运行（Demo）
+## 7. Run (Demo)
 
 ```bash
 pip install dist/bitsandbytes-*.whl
 ```
-
-- Demo 案例：
 
 ```python
 import torch, bitsandbytes as bnb
@@ -117,30 +103,23 @@ linear.weight = bnb.nn.Int8Params(torch.randn(4096, 4096, dtype=torch.float16, d
 out = linear(torch.randn(8, 4096, dtype=torch.float16, device="cuda"))
 ```
 
-- 模型：LLM.int8() 推理（`Linear8bitLt`/`Int8Params`）、QLoRA 风格 4-bit 权重量化
-  （`Linear4bit`/`Params4bit`）、8-bit 优化器训练（`bnb.optim.AdamW8bit` 等）
-- 算子性能：本包以功能正确性为先；INT8 GEMM 走 hcBLASLt，4-bit matmul 走反量化→fp
-  matmul（与上游 naive 路径一致）
+> More demos (4-bit linear, 8-bit optimizer training): [mars/PROMPT.md](mars/PROMPT.md) §5.
 
 ## 8. Requirements
 
-- **硬件**：Mars GPU
-- **软件门槛**：HTHPCC SDK ≥ 3.10.2（cu-bridge 工具链 + hcBLAS/hcBLASLt/hcSPARSE/hccub）
-- **关键依赖**：
+1. **Hardware**: Mars GPU.
+2. **Software**: HTHPCC SDK ≥ 3.10.2.6 (minimum constraint; cu-bridge toolchain + hcBLAS/hcBLASLt/hcSPARSE/hccub); Mars GPU driver.
+3. **Key dependencies** (exact versions in the dependency file; offline install via `mars/scripts/install_deps.sh`):
 
-| 依赖 | 版本 | 说明 |
+| Dependency | Version | Notes |
 |---|---|---|
-| Python | 3.12 | cp312 wheel |
-| torch（Mars 版） | 2.13.1 | 原生库为纯 ctypes 共享库，不链接 torch |
+| torch (Mars build) | 2.13.1 | The native library is a pure ctypes shared library; it does not link torch |
 
-依赖精确版本锁定见 [mars/DEPS.md](mars/DEPS.md)；离线安装脚本
-[mars/scripts/install_deps.sh](mars/scripts/install_deps.sh)。
+> Dependency file (single source of truth): [mars/DEPS.md](mars/DEPS.md); install script: [mars/scripts/install_deps.sh](mars/scripts/install_deps.sh).
 
-## 9. Release 情况
+## 9. Release Status
 
-各版本以 tag 发布，预编译 wheel 见附件；见 [Releases](../../releases) 页。
-许可与引用：见 [LICENSE](LICENSE)（MIT License）；若对您的研究有帮助，请引用原始工作
-（LLM.int8(): 见上游 README 的 bibtex）。
+Each version is released as a tag with a prebuilt wheel attached; see the [Releases](../../releases) page. License and citation: see [LICENSE](LICENSE) (MIT License); if this work helps your research, please cite the original LLM.int8() paper.
 
 ## Disclaimer / 免责声明
 
