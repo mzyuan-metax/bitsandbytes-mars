@@ -144,10 +144,15 @@ bash build_mars.sh
 
 ### 6.1 测试覆盖明细（2026-12-24 功能测试闭环）
 
-分支等价：`main` 与 `0.45.2` 同指 `1e0f328`（`git diff --stat` 为空）——**树等价，
-0.45.2 由 main 测试覆盖**。构建对应关系：真机既有 wheel（site-packages，
-`0.45.2+bitsandbytes0.45.2-hpcc3.10.2.6`）与 HEAD 源码树逐文件一致（diff 仅
-AGENTS.md 文档差异），未重建；.so 与构建树 md5 一致。
+分支等价（**2027-01-01 按远端实况修正**）：2026-12-24 功能测试闭环时 `main` 与
+`0.45.2` 同指 `1e0f328`（`git diff --stat` 为空，树等价，0.45.2 由 main 测试覆盖）；
+**此后 main 已有增量提交**（INT8 GEMM 基线 `mars/PERF.md`、`gemv_4bit` 门控 fallback
+修复、README 规范化+中文版），`0.45.2` 分支落后于 main——两分支现**不再树等价**
+（`git diff --stat origin/main origin/0.45.2` 非空，含 functional.py 代码面差异
+= gemv_4bit fallback 门控）。版本分支不自动回填、不动既有 tag/分支；后续 0.45.2 线
+如需同步 main 增量另行立项。构建对应关系（2026-12-24 口径）：真机既有 wheel
+（site-packages，`0.45.2+bitsandbytes0.45.2-hpcc3.10.2.6`）与当时 HEAD 源码树
+逐文件一致，未重建；.so 与构建树 md5 一致。
 
 测试套件（`mars/tests/`，一键 `bash mars/tests/run_all.sh`；GPU1 + flock 排队 +
 `HPCC_PATH` 运行时）：
@@ -160,9 +165,13 @@ AGENTS.md 文档差异），未重建；.so 与构建树 md5 一致。
 | `mars/tests/test_optim.py`（优化器） | ✅ 18 PASS + 2 KNOWN-FAIL / 20 | 32bit 族 vs torch 同名优化器、8bit 族收敛、PagedAdamW32bit e2e |
 | 合计 | **117 PASS / 2 SKIP / 3 KNOWN-FAIL / 0 FAIL（122 项）** | KNOWN-FAIL 均为厂商参考实证的上游缺陷/本作缺陷（§7.9–§7.11） |
 
-覆盖率清单：`mars/reports/ops-coverage.md`（算子 24/28=85.7%）、
-`mars/reports/api-coverage.md`（函数 API 82/121=67.8%）；算子明细报告
-`mars/ops/ops-test-report.md`。
+覆盖率清单：`mars/reports/ops-coverage.md`（算子 25/28=89.3%，含 gemv_4bit
+转支持 ⬆️ 2026-12-26）、`mars/reports/api-coverage.md`（函数 API 84/121=69.4%，
+含 gemv_4bit / matmul_4bit 1-D 转支持 ⬆️）；算子明细报告
+`mars/ops/ops-test-report.md`。注：上表测试数值为 2026-12-24 批次口径；
+test_ops 的 gemv_4bit KNOWN-FAIL（O9）所指缺陷已于 2026-12-26 经门控 fallback
+修复（§7.9，test_gemv_4bit 192/192 实证），本收尾批次为纯文档、无真机环境，
+未重跑套件刷新上表。
 
 厂商参考对照（缺陷取证）：`gemv_4bit` 本作 rel≈0.90 vs 厂商 rel≈2.6e-4（本作缺陷）；
 `AdEMAMix32bit` NaN 与 `LARS32bit/LARS` KeyError 'lars' 厂商同款（上游缺陷）。
