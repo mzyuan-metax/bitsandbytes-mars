@@ -1,7 +1,9 @@
 # 函数 API 覆盖清单（api coverage）— bitsandbytes-mars
 
-> 覆盖率 = 支持数 /（支持 + 不支持）总数 = **82/121 = 67.8%**
-> （功能模块分组：functional 43/54、nn 9/13、optim 25/39、顶层 5/6、
+> 覆盖率 =（支持 + 转支持）/（支持 + 转支持 + 不支持）总数 = **84/121 = 69.4%**
+> （2027-01-01 清单重估：`gemv_4bit` / `matmul_4bit` 1-D 路径经门控 fallback
+> 修复转支持 ⬆️，依据在案记录 AGENTS.md §7.9，本批为纯文档更新、无真机重跑）
+> （功能模块分组：functional 44/54、nn 9/13、optim 25/39、顶层 6/6、
 > triton 0/5、research 0/4；triton/research 为有意禁用/硬件门控，见不支持清单）
 > 测试入口：`mars/tests/test_api.py` + `mars/tests/test_optim.py`
 > （+ `verify_mars.py`）；运行条件见文件头与 `AGENTS.md` §6。
@@ -10,13 +12,13 @@
 
 ## 支持清单
 
-### bitsandbytes.functional（43/54）
+### bitsandbytes.functional（44/54）
 
 | 分组 | 支持项（验证方式） |
 |---|---|
 | 码表构造（5/6） | `create_dynamic_map` / `create_linear_map` / `create_fp8_map` / `create_quantile_map`（A1：256 码/单调/零点）、`estimate_quantiles`（O10 vs torch.quantile corr=0.99987） |
 | blockwise 8-bit（2/2） | `quantize_blockwise` / `dequantize_blockwise`（O7+verify T3：oracle 对拍，全 dtype/blocksize） |
-| 4-bit（8/8） | `get_4bit_type`、`quantize_4bit` / `dequantize_4bit`、`quantize_nf4/fp4` / `dequantize_nf4/fp4`、`QuantState`（O8+verify T4：码表 oracle + 往返） |
+| 4-bit（9/9） | `get_4bit_type`、`quantize_4bit` / `dequantize_4bit`、`quantize_nf4/fp4` / `dequantize_nf4/fp4`、`QuantState`（O8+verify T4：码表 oracle + 往返）、`gemv_4bit`（**转支持 ⬆️ 2026-12-26**：mars 门控 fallback，test_gemv_4bit 192/192，AGENTS §7.9） |
 | legacy 量化（4/4） | `quantize` / `dequantize`（全局 absmax，O13 上游契约）、`quantize_no_absmax` / `dequantize_no_absmax`（O13） |
 | INT8（10/12） | `int8_vectorwise_quant` / `int8_vectorwise_dequant`（O5）、`double_quant` / `int8_double_quant`（O6）、`igemm` / `batched_igemm` / `igemmlt` / `int8_linear_matmul`（O1–O3 逐位一致）、`int8_mm_dequant`（O4） |
 | 布局转换（3/3） | `transform` / `nvidia_transform`（col 别名契约，O14+verify T8）、`extract_outliers`（O14） |
@@ -45,17 +47,22 @@
   （U4 收敛判据；AdEMAMix8bit 慢收敛为算法特性，厂商参考轨迹一致）。
 - Paged（1/12）：`PagedAdamW32bit`（U6 managed memory e2e 收敛）。
 
-### 顶层导出（5/6）
+### 顶层导出（6/6）
 
 `matmul`（MatMul8bitLt，O15c）、`mm_cublas` / `bmm_cublas` / `matmul_cublas`
-（O15a/b vs torch.mm/bmm ~1%）、`MatmulLtState`（e2e 消费）。
+（O15a/b vs torch.mm/bmm ~1%）、`MatmulLtState`（e2e 消费）、`matmul_4bit`
+（2D batch 路径 A5；1-D 输入路由 `gemv_4bit`，**转支持 ⬆️ 2026-12-26**，见下节）。
 
-## 不支持清单（39）
+## 转支持记录（⬆️）
+
+| 项名 | 初判日期/状态 | 转支持日期 | 根因 | 适配方案 | 验证结果 |
+|---|---|---|---|---|---|
+| `gemv_4bit`（functional 1-D 快速路径）与 `matmul_4bit`（顶层 1-D 输入） | 2026-12-24 判不支持（本作数值错误 rel≈0.90，KNOWN-FAIL test_ops O9） | 2026-12-26 | fused 内核 `kgemm_4bit_inference_naive` = htcc 工具链级误编译（kernels.cu 与上游逐字节一致；厂商工具链同源码正确 rel≈2.6e-4）——非源码适配缺陷 | mars 门控 fallback（`_is_hpcc_runtime()` → `dequantize_4bit` + torch matmul；stride 规则遵上游契约布局）；附带修复 1-D 输出形状别名 | test_gemv_4bit 全配置 192 passed / 0 failed（修复前 192 failed）；直探针 rel 1.7e-4~1.9e-3（AGENTS §7.9 在案记录；详见 mars/docs/KNOWN-ISSUES.md 与 PORT-HISTORY.md） |
+
+## 不支持清单（37）
 
 | API | 原因 |
 |---|---|
-| `gemv_4bit`（functional；`matmul_4bit` 1-D 快速路径） | **实现缺陷**：本作数值错误（rel≈0.90），厂商参考 wheel 同调用正确（rel≈2.6e-4）→ 缺陷在本作原生构建；仅 1-D 向量快速路径，`Linear4bit` 2D 主路径不受影响（KNOWN-FAIL：test_ops O9） |
-| `matmul_4bit`（顶层，1-D 输入） | 同上（路由到 `gemv_4bit`）；2D batch 路径已支持（ops #20） |
 | `LARS32bit` / `LARS`（基础 8-bit） | **上游缺陷**：`str2optimizer32bit` / `str2optimizer8bit_blockwise` 注册表无 `'lars'` 条目 → `KeyError: 'lars'`；上游 0.45.2 与厂商参考 wheel 同款报错（实证） |
 | `AdEMAMix32bit` | **上游缺陷**：2 步内发散至 NaN；厂商参考 wheel 同款 NaN（实证，上游算法问题非移植缺陷） |
 | `create_normal_map` | 环境缺 scipy（可选依赖，上游以 ImportError 守护）；本轮 SKIP |

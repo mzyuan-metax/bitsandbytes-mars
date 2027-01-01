@@ -53,8 +53,8 @@
 
 | 覆盖类别 | 覆盖率 | 清单 |
 |---|---|---|
-| 算子 | 24/28 = 85.7% | [ops-coverage.md](mars/reports/ops-coverage.md) |
-| 函数 API | 82/121 = 67.8% | [api-coverage.md](mars/reports/api-coverage.md) |
+| 算子 | 25/28 = 89.3%（含 `gemv_4bit` 门控 fallback 转支持） | [ops-coverage.md](mars/reports/ops-coverage.md) |
+| 函数 API | 84/121 = 69.4%（含 `gemv_4bit` / `matmul_4bit` 1-D 转支持） | [api-coverage.md](mars/reports/api-coverage.md) |
 
 1. 功能测试闭环：`mars/tests/run_all.sh` 一键执行——算子 37 + 函数 API 20 + 优化器 20 + 双轨探针 45 = 122 项（117 通过 / 2 跳过 / 3 已知失败 / 0 失败；计数口径见 AGENTS.md §6.1）。
 2. 已知失败项均为对照厂商参考包取证后的已记录缺陷；`gemv_4bit` 项已经 Mars 门控 fallback 修复（AGENTS.md §7）。
@@ -74,7 +74,7 @@
 
 ## 5. 编译
 
-前置条件：Mars HTHPCC SDK（含 cu-bridge 工具链）、Mars 版 PyTorch 与构建依赖（见第 8 节 Requirements）；完整环境配置见 [AGENTS.md](AGENTS.md) §4 与 [mars/PROMPT.md](mars/PROMPT.md)。
+前置条件：Mars HTHPCC SDK（含 cu-bridge 工具链）、Mars 版 PyTorch 与构建依赖（见第 8 节 Requirements）；详细编译/验证/运行步骤见 [mars/QUICK_START.md](mars/QUICK_START.md)，环境配置见 [AGENTS.md](AGENTS.md) §4、[mars/ENV.md](mars/ENV.md) 与 [mars/PROMPT.md](mars/PROMPT.md)。
 
 ```bash
 bash build_mars.sh    # cu-bridge 编译原生库 + 打 wheel（产物在 dist/ 与 bitsandbytes/）

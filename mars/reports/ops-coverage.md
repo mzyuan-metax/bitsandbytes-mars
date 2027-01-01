@@ -1,13 +1,15 @@
 # 算子覆盖清单（ops coverage）— bitsandbytes-mars
 
-> 覆盖率 = 支持数 /（支持 + 不支持）总数 = **24/28 = 85.7%**
+> 覆盖率 =（支持 + 转支持）/（支持 + 转支持 + 不支持）总数 = **25/28 = 89.3%**
+> （2027-01-01 清单重估：`gemv_4bit` 经门控 fallback 修复转支持 ⬆️，依据在案记录
+> AGENTS.md §7.9，本批为纯文档更新、无真机重跑）
 > 测试入口：`mars/tests/test_ops.py`（+ `verify_mars.py` 双轨探针）；
 > 运行条件与复现步骤见文件头与 `AGENTS.md` §6。真机 Mars GPU，种子固定。
 > 判定口径：INT8 GEMM 以 torch 整数矩乘为逐位 oracle（int8×int8 部分和精确）；
 > 量化 kernel 以独立 torch 码表 oracle 对拍；fp 路径以 fp32 torch 参考为界
 > （量化噪声容差）。厂商参考 wheel 仅作契约级对照（SDK 代不同）。
 
-## 支持清单（24）
+## 支持清单（25，含转支持 1）
 
 | # | 算子/API | 后端 | 验证方式与结果 |
 |---|---|---|---|
@@ -35,12 +37,18 @@
 | 22 | `embedding` 查表（Embedding8bit 路径） | kernels.cu | A6：vs 原始查表 rel<0.4% |
 | 23 | `percentile_clipping` / `histogram_scatter_add_2d`（内部辅助 kernel） | kernels.cu | 经优化器 e2e 间接覆盖（8-bit 优化器 norm 路径） |
 | 24 | 码表构造 kernel 族（`create_dynamic_map`/`create_linear_map`/`create_fp8_map`/`create_quantile_map`） | kernels.cu | A1：256 码/单调性/零点契约 |
+| 25 | `gemv_4bit`（4-bit GEMV，`matmul_4bit` 1-D 快速推理路径）**转支持（⬆️ 2026-12-26）** | mars 门控 fallback（`_is_hpcc_runtime()` → `dequantize_4bit` + torch matmul；stride 规则遵上游契约布局） | 取证闭环：fused 内核 `kgemm_4bit_inference_naive` = htcc 工具链级误编译（kernels.cu 与上游逐字节一致；厂商工具链同源码正确）；修复后 `test_gemv_4bit` 全配置 **192 passed / 0 failed**（修复前 192 failed）、直探针 rel 1.7e-4~1.9e-3（AGENTS §7.9 在案记录） |
 
-## 不支持清单（4）
+## 转支持记录（⬆️）
+
+| 项名 | 初判日期/状态 | 转支持日期 | 根因 | 适配方案 | 验证结果 |
+|---|---|---|---|---|---|
+| `gemv_4bit`（1-D 快速路径） | 2026-12-24 判不支持（本作数值错误 rel≈0.90，KNOWN-FAIL test_ops O9） | 2026-12-26 | fused 内核 htcc 工具链级误编译（非源码适配缺陷；厂商工具链同源码正确 rel≈2.6e-4） | mars 门控 fallback：dequantize_4bit + torch matmul（契约数值保留）；附带修复 1-D 输出形状别名 | test_gemv_4bit 192/192；直探针 rel 1.7e-4~1.9e-3（AGENTS §7.9；详见 mars/docs/KNOWN-ISSUES.md 与 PORT-HISTORY.md） |
+
+## 不支持清单（3）
 
 | # | 算子 | 原因 |
 |---|---|---|
-| 1 | `gemv_4bit`（4-bit GEMV，`matmul_4bit` 1-D 快速推理路径） | **实现缺陷**：本作数值错误（rel≈0.90，N=64/K=256 实证）；厂商参考 wheel 同一调用 rel≈2.6e-4 正确 → 缺陷在本作原生构建（疑似 kernel 执行模型适配缺口，待 kernel 级取证）。影响面：仅 1-D 向量输入快速路径；`Linear4bit` 2D 主路径（#20）与 `quantize_4bit`/`dequantize_4bit` 不受影响。测试标记 KNOWN-FAIL（test_ops O9） |
-| 2 | tile-swizzle 原生布局内核（`kTransformRowToFormat` 等，COL32/COL4_4R2_8C） | 本栈 INT8 GEMM 契约为朴素列主序，`transform` 别名化为 torch 实现的 "col"（#15）；原生 swizzle 内核保留编译但不再被路由（有意裁剪，AGENTS §7.1） |
-| 3 | `gemm_4bit_inference`（wmma 8x32x16 4-bit GEMM） | 设计性休眠：wmma 32-lane warp 假设与 htcore 64-lane 执行模型未对齐；Python 层 4-bit matmul 主路径走上游 naive 路线（上游 0.45.2 本身如此路由），API 面与符号保留（AGENTS §7.2） |
-| 4 | `spmm_coo_very_sparse` | 本轮未覆盖（research 稀疏路径；主稀疏契约 `spmm_coo` 已验证 #11） |
+| 1 | tile-swizzle 原生布局内核（`kTransformRowToFormat` 等，COL32/COL4_4R2_8C） | 本栈 INT8 GEMM 契约为朴素列主序，`transform` 别名化为 torch 实现的 "col"（#15）；原生 swizzle 内核保留编译但不再被路由（有意裁剪，AGENTS §7.1） |
+| 2 | `gemm_4bit_inference`（wmma 8x32x16 4-bit GEMM） | 设计性休眠：wmma 32-lane warp 假设与 htcore 64-lane 执行模型未对齐；Python 层 4-bit matmul 主路径走上游 naive 路线（上游 0.45.2 本身如此路由），API 面与符号保留（AGENTS §7.2） |
+| 3 | `spmm_coo_very_sparse` | 本轮未覆盖（research 稀疏路径；主稀疏契约 `spmm_coo` 已验证 #11） |

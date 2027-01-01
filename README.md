@@ -53,8 +53,8 @@ This repository is its source port to the Mars HTHPCC stack: CUDA kernels are co
 
 | Category | Coverage | List |
 |---|---|---|
-| Ops | 24/28 = 85.7% | [ops-coverage.md](mars/reports/ops-coverage.md) |
-| Function API | 82/121 = 67.8% | [api-coverage.md](mars/reports/api-coverage.md) |
+| Ops | 25/28 = 89.3% (incl. `gemv_4bit` converted to supported via gated fallback) | [ops-coverage.md](mars/reports/ops-coverage.md) |
+| Function API | 84/121 = 69.4% (incl. `gemv_4bit` / `matmul_4bit` 1-D converted to supported) | [api-coverage.md](mars/reports/api-coverage.md) |
 
 1. Functional test loop: `mars/tests/run_all.sh` runs the full loop in one command — ops 37 + function API 20 + optimizers 20 + dual-track probe 45 = 122 items (117 pass / 2 skip / 3 known-fail / 0 fail; tally as recorded in AGENTS.md §6.1).
 2. Known-fail items are documented defects verified against a vendor reference package; the `gemv_4bit` item is fixed via a Mars-gated fallback (AGENTS.md §7).
@@ -74,7 +74,7 @@ Set up, build, install, and functionally verify bitsandbytes-mars on a Mars HTHP
 
 ## 5. Build
 
-Prerequisites: Mars HTHPCC SDK (with cu-bridge toolchain), Mars PyTorch, and build dependencies (see §8 Requirements); full environment setup in [AGENTS.md](AGENTS.md) §4 and [mars/PROMPT.md](mars/PROMPT.md).
+Prerequisites: Mars HTHPCC SDK (with cu-bridge toolchain), Mars PyTorch, and build dependencies (see §8 Requirements); full build/verify/run steps in [mars/QUICK_START.md](mars/QUICK_START.md), environment setup in [AGENTS.md](AGENTS.md) §4, [mars/ENV.md](mars/ENV.md) and [mars/PROMPT.md](mars/PROMPT.md).
 
 ```bash
 bash build_mars.sh    # cu-bridge native build + wheel (artifacts in dist/ and bitsandbytes/)
